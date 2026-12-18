@@ -2,10 +2,11 @@
   "name": "inventory-sales-mcp-assistant",
   "version": "1.0.0",
   "description": "MCP assistant for a small retail business: inventory, stock and sales tools",
-    "scripts": {
+   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "wrangler types && tsc"
+    "typecheck": "wrangler types && tsc",
+    "test": "vitest run"
   },
   "keywords": [],
   "author": "",
@@ -14,6 +15,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
     "wrangler": "^4.170.0"
   },
   "dependencies": {

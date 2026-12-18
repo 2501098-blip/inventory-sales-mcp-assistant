@@ -1,17 +1,24 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
-import { products, sales } from "./data";
+import {
+  checkStock,
+  getProduct,
+  listLowStock,
+  salesSummary,
+  searchProducts,
+  type Result,
+} from "./inventory";
 
-// Helpers: har tool ka jawab ek hi shakal mein wapas jata hai.
-function ok(data: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
+// Inventory ka jawab MCP ke jawab mein badalta hai: kamyab ya isError wala.
+function reply(result: Result<unknown>) {
+  if (!result.ok) {
+    return { isError: true, content: [{ type: "text" as const, text: result.error }] };
+  }
+  return { content: [{ type: "text" as const, text: JSON.stringify(result.data, null, 2) }] };
 }
 
-function fail(message: string) {
-  return { isError: true, content: [{ type: "text" as const, text: message }] };
-}
-
+const Sku = z.string().trim().min(1).describe("Product SKU, for example P-001");
 const DateText = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use the format YYYY-MM-DD");
 
 // Yeh function HAR request pe chalta hai aur naya server banata hai (stateless).
@@ -28,52 +35,19 @@ function createServer() {
         "Search products by name, SKU or category (case-insensitive, partial match). " +
         "Returns a short list with price and stock. Use get_product for full details.",
       inputSchema: z.object({
-        query: z
-          .string()
-          .trim()
-          .min(1)
-          .describe("Text to look for, for example 'rice', 'dairy' or 'P-003'"),
+        query: z.string().trim().min(1).describe("Text to look for, for example 'rice', 'dairy' or 'P-003'"),
       }),
     },
-    async ({ query }) => {
-      const q = query.toLowerCase();
-      const matches = products
-        .filter(
-          (p) =>
-            p.name.toLowerCase().includes(q) ||
-            p.sku.toLowerCase().includes(q) ||
-            p.category.toLowerCase().includes(q),
-        )
-        .map((p) => ({
-          sku: p.sku,
-          name: p.name,
-          category: p.category,
-          price: p.price,
-          stock: p.stock,
-        }));
-
-      if (matches.length === 0) {
-        return fail(`No products match "${query}". Try a shorter word or a category name.`);
-      }
-      return ok({ count: matches.length, products: matches });
-    },
+    async ({ query }) => reply(searchProducts(query)),
   );
 
   server.registerTool(
     "get_product",
     {
       description: "Get all details of one product by its SKU, for example P-001.",
-      inputSchema: z.object({
-        sku: z.string().trim().min(1).describe("Product SKU, for example P-001"),
-      }),
+      inputSchema: z.object({ sku: Sku }),
     },
-    async ({ sku }) => {
-      const product = products.find((p) => p.sku.toLowerCase() === sku.toLowerCase());
-      if (!product) {
-        return fail(`No product with SKU "${sku}". Use search_products to find the right SKU.`);
-      }
-      return ok(product);
-    },
+    async ({ sku }) => reply(getProduct(sku)),
   );
 
   server.registerTool(
@@ -83,7 +57,7 @@ function createServer() {
         "Check if a product is available and how many units are in stock. " +
         "Pass quantity to find out if the shop has enough for an order.",
       inputSchema: z.object({
-        sku: z.string().trim().min(1).describe("Product SKU, for example P-001"),
+        sku: Sku,
         quantity: z
           .number()
           .int()
@@ -92,25 +66,7 @@ function createServer() {
           .describe("Units the customer wants (whole number, at least 1)"),
       }),
     },
-    async ({ sku, quantity }) => {
-      const product = products.find((p) => p.sku.toLowerCase() === sku.toLowerCase());
-      if (!product) {
-        return fail(`No product with SKU "${sku}". Use search_products to find the right SKU.`);
-      }
-      const base = {
-        sku: product.sku,
-        name: product.name,
-        stock: product.stock,
-        available: product.stock > 0,
-      };
-      if (quantity === undefined) return ok(base);
-      return ok({
-        ...base,
-        requested: quantity,
-        enough: product.stock >= quantity,
-        shortBy: Math.max(0, quantity - product.stock),
-      });
-    },
+    async ({ sku, quantity }) => reply(checkStock(sku, quantity)),
   );
 
   server.registerTool(
@@ -129,19 +85,7 @@ function createServer() {
           .describe("Optional: treat products with this many units or fewer as low"),
       }),
     },
-    async ({ threshold }) => {
-      const low = products
-        .filter((p) => p.stock <= (threshold ?? p.reorderLevel))
-        .sort((a, b) => a.stock - b.stock)
-        .map((p) => ({
-          sku: p.sku,
-          name: p.name,
-          stock: p.stock,
-          reorderLevel: p.reorderLevel,
-          status: p.stock === 0 ? "out_of_stock" : "low_stock",
-        }));
-      return ok({ count: low.length, products: low });
-    },
+    async ({ threshold }) => reply(listLowStock(threshold)),
   );
 
   server.registerTool(
@@ -155,49 +99,7 @@ function createServer() {
         to: DateText.optional().describe("End date, YYYY-MM-DD (inclusive)"),
       }),
     },
-    async ({ from, to }) => {
-      if (from && to && from > to) {
-        return fail(`"from" (${from}) must not be after "to" (${to}).`);
-      }
-      const inRange = sales.filter((s) => (!from || s.date >= from) && (!to || s.date <= to));
-      if (inRange.length === 0) {
-        return fail("No sales found in that date range. Sample data covers 2026-12-01 to 2026-12-16.");
-      }
-
-      const bySku = new Map<string, { name: string; units: number; revenue: number }>();
-      let totalUnits = 0;
-      let totalRevenue = 0;
-      for (const sale of inRange) {
-        const product = products.find((p) => p.sku === sale.sku);
-        if (!product) continue;
-        const revenue = product.price * sale.quantity;
-        totalUnits += sale.quantity;
-        totalRevenue += revenue;
-        const row = bySku.get(sale.sku) ?? { name: product.name, units: 0, revenue: 0 };
-        row.units += sale.quantity;
-        row.revenue += revenue;
-        bySku.set(sale.sku, row);
-      }
-
-      const topProducts = [...bySku.entries()]
-        .map(([sku, row]) => ({ sku, ...row }))
-        .sort((a, b) => b.revenue - a.revenue)
-        .slice(0, 3);
-
-      return ok({
-        period: { from: from ?? "start", to: to ?? "end" },
-        salesCount: inRange.length,
-        totalUnits,
-        totalRevenuePKR: totalRevenue,
-        topProductsByRevenue: topProducts,
-        inventory: {
-          totalProducts: products.length,
-          outOfStock: products.filter((p) => p.stock === 0).length,
-          lowStock: products.filter((p) => p.stock > 0 && p.stock <= p.reorderLevel).length,
-          stockValuePKR: products.reduce((sum, p) => sum + p.stock * p.price, 0),
-        },
-      });
-    },
+    async ({ from, to }) => reply(salesSummary(from, to)),
   );
 
   return server;
