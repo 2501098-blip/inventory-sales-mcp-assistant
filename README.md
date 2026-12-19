@@ -82,7 +82,8 @@ I built this with Claude as a coding partner in chat. Claude drafted most of the
 - Set up the GitHub repo, the Cloudflare account, Wrangler login and deployment.
 - Ran type checking, the tests and the MCP Inspector, and tested each tool with normal and invalid input.
 - Found and fixed real problems along the way: a Wrangler compatibility date newer than my local runtime supported, code pasted outside the server function, and two TypeScript type errors in my tests that only showed up with `tsc`.
-- Caught a wrong hand-calculated total for the sales summary and recomputed it from the data.
+- Ran type checking, the tests and the MCP Inspector, and tested each tool with normal and invalid input. This exposed problems in Claude's first drafts, for example a Wrangler compatibility date newer than my local runtime supported, code pasted outside the server function, and two TypeScript type errors in my tests that only `tsc` caught. Claude helped fix them and I re-ran everything to confirm.
+- Claude's hand-calculated sales total was wrong; I compared it with the tool's actual output, and the numbers were recomputed from the data with a script before being used in the tests.
 - Connected the deployed server to Claude and asked real questions to confirm the answers match the tests.
 
 ## Limitations and next steps
